@@ -92,6 +92,26 @@ Common optional variables:
 - `VIDEO_FPS` default: `0.5`
 - `FRAME_STORE_PATH` default: `data/frame_store.sqlite3`
 
+### Local API Proxy
+
+VAM sends OpenAI/OpenRouter-compatible requests by default. If your upstream provider uses a slightly different compatible format, run the local proxy and point VAM at it instead of changing the core client code.
+
+Start the proxy in one terminal:
+
+```bash
+OPENAIHUB_API_KEY=your_openaihub_key vam-llm-proxy
+```
+
+Then configure VAM to send requests to the proxy:
+
+```bash
+OPENROUTER_BASE_URL=http://127.0.0.1:8010/v1
+OPENROUTER_API_KEY=your_openaihub_key
+OPENAIHUB_BASE_URL=https://api.openai-hub.net/v1
+```
+
+The proxy accepts `/v1/chat/completions` and `/v1/embeddings`, normalizes the payload, and forwards requests to `OPENAIHUB_BASE_URL`. Use `LLM_PROXY_HOST` and `LLM_PROXY_PORT` to change the listening address; the default is `127.0.0.1:8010`.
+
 ## Usage
 
 ### Terminal TUI

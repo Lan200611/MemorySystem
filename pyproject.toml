@@ -32,6 +32,7 @@ dependencies = [
 [project.scripts]
 vam-tui = "vam.cli:run_tui"
 vam-server = "vam.cli:run_server"
+vam-llm-proxy = "vam.cli:run_llm_proxy"
 
 [tool.setuptools.packages.find]
 namespaces = false

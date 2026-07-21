@@ -10,6 +10,21 @@ def run_tui():
     except KeyboardInterrupt:
         print("\nInterrupted.")
 
+def run_llm_proxy():
+    """Entry point for the local LLM API proxy."""
+    import uvicorn
+
+    port = int(os.environ.get("LLM_PROXY_PORT", 8010))
+    host = os.environ.get("LLM_PROXY_HOST", "127.0.0.1")
+    print(f"Starting VAM LLM proxy on {host}:{port}...")
+    uvicorn.run(
+        "vam.llm_proxy:app",
+        host=host,
+        port=port,
+        log_level="info",
+    )
+
+
 def run_server():
     """Entry point for the API server."""
     import uvicorn

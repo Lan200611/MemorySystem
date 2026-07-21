@@ -294,7 +294,12 @@ class OpenRouterClient:
 class OpenRouterEmbeddingsClient:
     def __init__(self, *, model_id: Optional[str] = None) -> None:
         cfg = get_settings()
-        self.model_id = model_id or cfg.openrouter_embedding_model or "google/gemini-embedding-2-preview"
+        self.model_id = (
+            model_id
+            or cfg.openrouter_embedding_model
+            or cfg.embedding_model
+            or "google/gemini-embedding-2-preview"
+        )
 
     def _headers(self) -> Dict[str, str]:
         cfg = get_settings()
@@ -352,12 +357,25 @@ class OpenRouterEmbeddingsClient:
         data = raw.get("data")
         if not isinstance(data, list) or not data:
             raise RuntimeError(f"unexpected OpenRouter embedding response: {raw}")
+
         vectors: List[List[float]] = []
         for item in data:
             emb = item.get("embedding") if isinstance(item, dict) else None
             if not isinstance(emb, list):
                 raise RuntimeError(f"missing embedding in response item: {item}")
             vectors.append([float(v) for v in emb])
+
+    # ======== 调试开始 ========
+        import numpy as np
+
+        print("=" * 60)
+        print(f"[Embedding] model = {self.model_id}")
+        print(f"[Embedding] dim   = {len(vectors[0])}")
+        print(f"[Embedding] norm  = {np.linalg.norm(vectors[0]):.6f}")
+        print(f"[Embedding] first10 = {vectors[0][:10]}")
+        print("=" * 60)
+    # ======== 调试结束 ========
+
         return vectors, len(vectors[0])
 
     def generate_text_embeddings(
