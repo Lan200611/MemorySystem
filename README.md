@@ -89,8 +89,34 @@ Common optional variables:
 
 - `LLM_MODEL` default: `google/gemini-3-flash-preview`
 - `EMBEDDING_MODEL` default: `google/gemini-embedding-2-preview`
+- `EMBEDDING_BACKEND` default: `openrouter`
 - `VIDEO_FPS` default: `0.5`
 - `FRAME_STORE_PATH` default: `data/frame_store.sqlite3`
+
+### Local Python Embeddings
+
+VAM needs text embeddings and image embeddings in the same vector space. If you have a local Jina CLIP-style model in a separate Python environment, expose two Python functions and let VAM call them through a subprocess.
+
+Example `.env` for a 1024-dimensional `jina_clip` environment:
+
+```env
+EMBEDDING_BACKEND=jina_clip_python
+LOCAL_EMBEDDING_DIMENSIONS=1024
+LOCAL_EMBEDDING_PYTHON=conda run -n jina_clip python
+LOCAL_EMBEDDING_MODULE=your_jina_clip_wrapper
+LOCAL_EMBEDDING_TEXT_FUNCTION=embed_texts
+LOCAL_EMBEDDING_IMAGE_FUNCTION=embed_images
+FRAME_STORE_PATH=data/frame_store_jina_clip_1024.sqlite3
+```
+
+The wrapper module must be importable by `LOCAL_EMBEDDING_PYTHON` and should provide:
+
+```python
+def embed_texts(texts: list[str]) -> list[list[float]]: ...
+def embed_images(images: list[str]) -> list[list[float]]: ...  # base64/data URI strings
+```
+
+Use a fresh `FRAME_STORE_PATH` when changing embedding backend, model, or dimension. Existing SQLite stores cannot safely mix embeddings from different models, even if the dimensions match; if you see `embedding dim mismatch`, clear/reindex the store or point VAM at a new store file.
 
 ### Local API Proxy
 

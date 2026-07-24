@@ -8,13 +8,14 @@ import json
 import logging
 import os
 import math
+import re
 import sqlite3
 import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     import fcntl
@@ -710,8 +711,10 @@ class FrameStore:
 
     async def _persist(self) -> None:
         if not self._persist_path:
+            print("[FrameStore._persist] skipped: empty persist_path")
             return
         if torch is None:
+            print("[FrameStore._persist] skipped: torch unavailable")
             return
         async with self._persist_lock:
             async with self._lock:
@@ -719,15 +722,30 @@ class FrameStore:
                 documents = list(self._memory_documents)
                 recent_event_doc_id = self._recent_event_doc_id
                 expected_revision = int(self._persist_revision)
-            written_revision = await anyio.to_thread.run_sync(
-                self._persist_to_db_sync,
-                snap,
-                documents,
-                recent_event_doc_id,
-                expected_revision,
+            print(
+                f"[FrameStore._persist] begin frames={len(snap)} docs={len(documents)} "
+                f"expected_revision={expected_revision} path={self._persist_path}"
             )
+            try:
+                written_revision = await anyio.to_thread.run_sync(
+                    self._persist_to_db_sync,
+                    snap,
+                    documents,
+                    recent_event_doc_id,
+                    expected_revision,
+                )
+            except Exception as exc:
+                print(
+                    f"[FrameStore._persist] failed frames={len(snap)} docs={len(documents)} "
+                    f"expected_revision={expected_revision} error={type(exc).__name__}: {exc}"
+                )
+                raise
             async with self._lock:
                 self._persist_revision = int(written_revision)
+                print(
+                    f"[FrameStore._persist] done written_revision={written_revision} "
+                    f"store_frames={len(self._frames)} docs={len(self._memory_documents)}"
+                )
 
     async def _reload_from_db(self) -> None:
         if not self._persist_path or torch is None:
@@ -1072,7 +1090,11 @@ class FrameStore:
         if self._dim is None:
             self._dim = d
         if int(self._dim) != d:
-            raise RuntimeError(f"embedding dim mismatch: store_dim={self._dim} new_dim={d}")
+            raise RuntimeError(
+                f"embedding dim mismatch: store_dim={self._dim} new_dim={d}. "
+                "Embeddings from different models or dimensions cannot be mixed; "
+                "set a new FRAME_STORE_PATH or clear and reindex the store after changing embedding backend."
+            )
         emb = torch.tensor(emb_list, dtype=torch.float16)
 
         distance: Optional[float] = None
@@ -1081,6 +1103,10 @@ class FrameStore:
             if self._frames:
                 last_emb = self._frames[-1].img_emb
                 distance = cosine_distance(last_emb, emb)
+                print("=" * 60)
+                print(f"[DEDUP] distance = {distance:.6f}")
+                print(f"[DEDUP] threshold = {threshold_info['distance_threshold']}")
+                print("=" * 60)
                 if distance <= float(threshold_info["distance_threshold"]):
                     # Current frame (D) is similar to last stored frame (A/B/C)
                     # We want to keep "both sides" of a similar chunk.
@@ -1130,6 +1156,11 @@ class FrameStore:
             raise RuntimeError("torch is required for embeddings")
         await self._reload_from_db()
         if not ts or not images_base64:
+            print(
+                f"[FrameStore.add_frames] empty input "
+                f"ts={len(ts or [])} images={len(images_base64 or [])} "
+                f"persist_path={self._persist_path}"
+            )
             return []
         if len(ts) != len(images_base64):
             raise ValueError("ts and images_base64 must have the same length")
@@ -1144,6 +1175,11 @@ class FrameStore:
         async with self._lock:
             existing_frame_ids = {str(frame.frame_id) for frame in self._frames}
             current_ref_emb: Optional[torch.Tensor] = self._frames[-1].img_emb if self._frames else None
+            print(
+                f"[FrameStore.add_frames] start total_images={len(images_base64)} "
+                f"store_frames={len(self._frames)} existing_frame_ids={len(existing_frame_ids)} "
+                f"dim={self._dim} persist_path={self._persist_path}"
+            )
 
         def _embed_batch_sync(chunk: List[str]) -> List[List[float]]:
             res, _ = self._backend.embed_images_base64_batch(
@@ -1186,8 +1222,21 @@ class FrameStore:
 
             chunk_imgs = [item[2] for item in chunk_items]
             try:
+                print(
+                    f"[FrameStore.add_frames] embedding chunk start={i} "
+                    f"chunk_items={len(chunk_items)} total_images={total_images} "
+                    f"existing_frames={len(existing_frame_ids)}"
+                )
                 emb_list = await anyio.to_thread.run_sync(_embed_batch_sync, chunk_imgs)
+                print(
+                    f"[FrameStore.add_frames] embedding result start={i} "
+                    f"embeddings={len(emb_list)} chunk_items={len(chunk_items)}"
+                )
             except Exception as exc:
+                print(
+                    f"[FrameStore.add_frames] embedding failed start={i} "
+                    f"chunk_items={len(chunk_items)} error={type(exc).__name__}: {exc}"
+                )
                 processed_images += len(chunk_items)
                 if progress_callback is not None:
                     try:
@@ -1214,7 +1263,11 @@ class FrameStore:
             if self._dim is None and d > 0:
                 self._dim = d
             if self._dim is not None and d > 0 and int(self._dim) != d:
-                raise RuntimeError(f"embedding dim mismatch: store_dim={self._dim} new_dim={d}")
+                raise RuntimeError(
+                    f"embedding dim mismatch: store_dim={self._dim} new_dim={d}. "
+                    "Embeddings from different models or dimensions cannot be mixed; "
+                    "set a new FRAME_STORE_PATH or clear and reindex the store after changing embedding backend."
+                )
 
             chunk_embs = torch.tensor(emb_list, dtype=torch.float16)
             batch_recs: List[FrameRecord] = []
@@ -1230,6 +1283,11 @@ class FrameStore:
                         memory_tier="recent",
                     )
                 )
+            print(
+                f"[FrameStore.add_frames] batch_recs start={i} "
+                f"chunk_items={len(chunk_items)} embeddings={len(emb_list)} "
+                f"batch_recs={len(batch_recs)} dim={d}"
+            )
 
             candidate_distances: List[float] = []
             prev_emb = current_ref_emb
@@ -1255,6 +1313,11 @@ class FrameStore:
                     continue
 
                 distance = cosine_distance(current_ref_emb, rec.img_emb)
+                print(
+                    f"[DEDUP] distance={distance:.4f}, "
+                    f"threshold={distance_threshold:.4f}, "
+                    f"keep={distance > distance_threshold}"
+                )
                 self.record_dedup_distance(distance)
 
                 if distance <= distance_threshold:
@@ -1262,10 +1325,22 @@ class FrameStore:
                 else:
                     if pending_similar_rec is not None:
                         filtered_batch_recs.append(pending_similar_rec)
+                        print(
+                            "batch:",
+                            len(batch_recs),
+                            "filtered:",
+                            len(filtered_batch_recs)
+                        )
                         current_ref_emb = pending_similar_rec.img_emb
                         existing_frame_ids.add(str(pending_similar_rec.frame_id))
                         pending_similar_rec = None
                     filtered_batch_recs.append(rec)
+                    print(
+                        "batch:",
+                        len(batch_recs),
+                        "filtered:",
+                        len(filtered_batch_recs)
+                    )
                     current_ref_emb = rec.img_emb
                     existing_frame_ids.add(str(rec.frame_id))
 
@@ -1274,12 +1349,42 @@ class FrameStore:
                 current_ref_emb = pending_similar_rec.img_emb
                 existing_frame_ids.add(str(pending_similar_rec.frame_id))
 
+            print(
+                f"[FrameStore.add_frames] filtered start={i} "
+                f"batch_recs={len(batch_recs)} filtered_batch_recs={len(filtered_batch_recs)} "
+                f"pending_saved={pending_similar_rec is not None}"
+            )
             if filtered_batch_recs:
                 async with self._lock:
+                    before_extend = len(self._frames)
                     self._frames.extend(filtered_batch_recs)
+                    after_extend = len(self._frames)
+                    print(
+                        f"[FrameStore.add_frames] extend start={i} "
+                        f"before={before_extend} added={len(filtered_batch_recs)} after={after_extend}"
+                    )
+                print(
+                    f"[FrameStore.add_frames] persist begin start={i} "
+                    f"new_records={len(filtered_batch_recs)} total_returned_before={len(recs)}"
+                )
                 await self._persist()
+                async with self._lock:
+                    print(
+                        f"[FrameStore.add_frames] persist done start={i} "
+                        f"store_frames={len(self._frames)} revision={self._persist_revision}"
+                    )
                 recs.extend(filtered_batch_recs)
+            else:
+                async with self._lock:
+                    print(
+                        f"[FrameStore.add_frames] no extend start={i} "
+                        f"store_frames={len(self._frames)}"
+                    )
 
+        print(
+            f"[FrameStore.add_frames] done returned={len(recs)} "
+            f"total_images={total_images} persist_path={self._persist_path}"
+        )
         return recs
 
     async def list_frames(self) -> List[FrameRecord]:

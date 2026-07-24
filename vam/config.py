@@ -26,7 +26,16 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_embedding_model: str = ""
     openrouter_embedding_dimensions: int = 0
-    
+
+    # Embedding backend selection
+    embedding_backend: str = "openrouter"
+    local_embedding_dimensions: int = 1024
+    local_embedding_python: str = "python"
+    local_embedding_module: str = ""
+    local_embedding_text_function: str = "embed_texts"
+    local_embedding_image_function: str = "embed_images"
+    local_embedding_timeout_s: float = 300.0
+
     enable_retrieval: bool = True
 
     # Video Processing & Filtering Presets

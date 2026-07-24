@@ -175,6 +175,8 @@ async def chat_completions(request: Request) -> Response:
 @app.post("/embeddings")
 async def embeddings(request: Request) -> Response:
     payload = _normalize_embeddings_payload(await request.json())
+    print("MODEL:", payload.get("model"))
+    print("INPUT:", str(payload.get("input"))[:500])
     return await _forward_json("embeddings", payload)
 
 
