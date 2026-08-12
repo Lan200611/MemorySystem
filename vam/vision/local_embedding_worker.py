@@ -5,6 +5,7 @@ import json
 import sys
 from collections.abc import Iterable
 from contextlib import redirect_stdout
+from pathlib import Path
 from typing import Any, List, Tuple
 
 
@@ -35,6 +36,9 @@ def _coerce_embeddings(value: Any) -> Tuple[List[List[float]], int]:
 
 def main() -> int:
     try:
+        # The worker script lives under vam/vision, while user-provided wrapper
+        # modules commonly live in the directory where VAM was launched.
+        sys.path.insert(0, str(Path.cwd()))
         request = json.load(sys.stdin)
         module_name = str(request.get("module") or "").strip()
         function_name = str(request.get("function") or "").strip()
