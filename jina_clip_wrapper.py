@@ -38,7 +38,7 @@ def embed_images(images):
     return:
         list[list[float]]
     """
-
+    print("JINA embed_images called, count=", len(images))
     pil_images = []
 
     for img in images:

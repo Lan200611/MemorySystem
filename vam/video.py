@@ -481,13 +481,52 @@ async def index_video_async(
                 segments, boundary_info, _ = store.segment_event_frames(recs)
                 
                 if enable_event_finalize:
+                    event_finalize_failures: List[dict] = []
                     job_manager.progress(job_id, phase="event_finalize", current=0, total=max(1, len(segments)))
                     for idx, segment in enumerate(segments, start=1):
-                        await asyncio.wait_for(
-                            store.finalize_event_memory(frames=segment, source_video_path=tmp_path),
-                            timeout=max(1.0, float(event_finalize_timeout_s)),
-                        )
+                        start_t = float(segment[0].t) if segment else 0.0
+                        end_t = float(segment[-1].t) if segment else start_t
+                        try:
+                            await asyncio.wait_for(
+                                store.finalize_event_memory(frames=segment, source_video_path=tmp_path),
+                                timeout=max(1.0, float(event_finalize_timeout_s)),
+                            )
+                        except asyncio.TimeoutError as exc:
+                            msg = (
+                                f"event_finalize timeout segment={idx}/{len(segments)} "
+                                f"range={start_t:.1f}-{end_t:.1f}s timeout={event_finalize_timeout_s:.1f}s"
+                            )
+                            job_manager.log(job_id, msg)
+                            event_finalize_failures.append({
+                                "segment": int(idx),
+                                "segments": int(len(segments)),
+                                "start_t": float(start_t),
+                                "end_t": float(end_t),
+                                "error_type": type(exc).__name__,
+                                "error": msg,
+                            })
+                        except Exception as exc:
+                            msg = str(exc).strip() or type(exc).__name__
+                            job_manager.log(
+                                job_id,
+                                f"event_finalize failed segment={idx}/{len(segments)} "
+                                f"range={start_t:.1f}-{end_t:.1f}s error={type(exc).__name__}: {msg}",
+                            )
+                            event_finalize_failures.append({
+                                "segment": int(idx),
+                                "segments": int(len(segments)),
+                                "start_t": float(start_t),
+                                "end_t": float(end_t),
+                                "error_type": type(exc).__name__,
+                                "error": msg,
+                            })
                         job_manager.progress(job_id, phase="event_finalize", current=idx, total=max(1, len(segments)))
+                    report["event_finalize_failures"] = {
+                        "count": int(len(event_finalize_failures)),
+                        "details": event_finalize_failures[:200],
+                    }
+                else:
+                    report["event_finalize_failures"] = {"count": 0, "details": []}
                 
                 report["event_filter"] = {
                     "threshold": boundary_info,
@@ -517,8 +556,9 @@ async def index_video_async(
             }
             job_manager.done(job_id, result=result)
         except Exception as e:
-            job_manager.log(job_id, f"error in runtime: {str(e)}")
-            job_manager.fail(job_id, error=str(e))
+            error = str(e).strip() or type(e).__name__
+            job_manager.log(job_id, f"error in runtime: {type(e).__name__}: {error}")
+            job_manager.fail(job_id, error=error)
         finally:
             if cleanup_temp:
                 try:
