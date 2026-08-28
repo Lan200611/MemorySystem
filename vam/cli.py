@@ -13,6 +13,13 @@ def run_tui():
 def run_llm_proxy():
     """Entry point for the local LLM API proxy."""
     import uvicorn
+    from dotenv import load_dotenv
+
+    # The proxy reads its upstream credentials directly from os.environ.  Load
+    # the repository's .env here as well so the documented `source .env &&
+    # vam-llm-proxy` workflow works even when the file uses ordinary (non-
+    # exported) shell assignments.
+    load_dotenv()
 
     port = int(os.environ.get("LLM_PROXY_PORT", 8010))
     host = os.environ.get("LLM_PROXY_HOST", "127.0.0.1")

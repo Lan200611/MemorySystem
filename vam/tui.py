@@ -43,6 +43,7 @@ if RICH_AVAILABLE and not _prepare_stdio_for_rich():
 
 from vam.video import index_video_async, parse_absolute_time
 from vam.config import get_settings
+from vam.event_stream import save_event_stream_markdown
 from vam.protocol import SummarizeToolArgs
 from vam.agent import stream_agent_response, stream_summarize_tool_request
 from vam.jobs import manager as job_manager
@@ -76,11 +77,41 @@ def _job_percent(job: Any) -> float:
     return max(0.0, min(100.0, (float(current) / float(total)) * 100.0))
 
 
-class AgentTUI:
+class _EventStreamExportMixin:
+    def _initialize_event_stream_export(self) -> None:
+        self._last_event_stream_request = ""
+        self._last_event_stream_title = "VAM Event Stream"
+        self._last_event_stream_events: List[Dict[str, Any]] = []
+
+    def _record_event_stream(self, *, request: str, events: List[Dict[str, Any]], title: str) -> None:
+        self._last_event_stream_request = str(request or "").strip()
+        self._last_event_stream_title = str(title or "").strip() or "VAM Event Stream"
+        self._last_event_stream_events = [dict(event) for event in events]
+
+    def _save_last_event_stream(self, destination: Optional[str] = None):
+        if not self._last_event_stream_events:
+            raise RuntimeError("There is no event stream to save yet. Run Ask Agent or Summarize Range first.")
+        settings = get_settings()
+        output_target = str(destination or "").strip() or str(settings.event_stream_markdown_dir)
+        return save_event_stream_markdown(
+            self._last_event_stream_events,
+            destination=output_target,
+            request=self._last_event_stream_request,
+            title=self._last_event_stream_title,
+        )
+
+    def _auto_save_last_event_stream(self):
+        if not bool(get_settings().event_stream_markdown_enabled):
+            return None
+        return self._save_last_event_stream()
+
+
+class AgentTUI(_EventStreamExportMixin):
     def __init__(self) -> None:
         self.console = Console()
         self.store = resolve_memory_store()
         self.history: List[Dict[str, Any]] = []
+        self._initialize_event_stream_export()
 
     async def _build_overview(self) -> Dict[str, Any]:
         frames = await self.store.list_frames()
@@ -145,9 +176,10 @@ class AgentTUI:
         menu.add_row("3", "Ask Agent")
         menu.add_row("4", "Summarize Range")
         menu.add_row("5", "Browse Memory")
-        menu.add_row("6", "Reset Chat")
-        menu.add_row("7", "Clear Memory")
-        menu.add_row("8", "Quit")
+        menu.add_row("6", "Save Last Event Stream (.md)")
+        menu.add_row("7", "Reset Chat")
+        menu.add_row("8", "Clear Memory")
+        menu.add_row("9", "Quit")
 
         filters_text = str(overview.get("latest_filters") or {})
         body = Group(
@@ -381,6 +413,11 @@ class AgentTUI:
                 events.append(event)
                 live.update(self._render_agent_live(question=question, events=events))
 
+        self._record_event_stream(request=question, events=events, title="VAM Ask Agent Event Stream")
+        output_path = self._auto_save_last_event_stream()
+        if output_path is not None:
+            self.console.print(f"\n[green]Event stream saved to {output_path.resolve()}[/]")
+
         self._pause()
 
     async def action_summarize_range(self) -> None:
@@ -409,6 +446,11 @@ class AgentTUI:
             async for event in stream_summarize_tool_request(args=args, history=self.history):
                 events.append(event)
                 live.update(self._render_agent_live(question=question, events=events))
+
+        self._record_event_stream(request=question, events=events, title="VAM Summarize Event Stream")
+        output_path = self._auto_save_last_event_stream()
+        if output_path is not None:
+            self.console.print(f"\n[green]Event stream saved to {output_path.resolve()}[/]")
 
         final_event = next((item for item in reversed(events) if str(item.get("type") or "") == "final"), None)
         result = final_event.get("result") if isinstance(final_event, dict) else None
@@ -452,6 +494,21 @@ class AgentTUI:
         self.console.print(self._render_docs_table(docs, title=f"Memory: {mode}"))
         self._pause()
 
+    async def action_save_event_stream(self) -> None:
+        self.console.clear()
+        settings = get_settings()
+        self.console.print(
+            Panel(
+                "Save the latest Ask Agent or Summarize Range event stream. Enter a .md file path or a directory.",
+                title="Save Event Stream",
+                border_style="cyan",
+            )
+        )
+        destination = Prompt.ask("Output path", default=str(settings.event_stream_markdown_dir)).strip()
+        output_path = self._save_last_event_stream(destination)
+        self.console.print(Panel(str(output_path.resolve()), title="Saved", border_style="green"))
+        self._pause()
+
     async def action_reset_chat(self) -> None:
         self.history.clear()
         self.console.clear()
@@ -478,7 +535,7 @@ class AgentTUI:
             overview = await self._build_overview()
             self.console.clear()
             self.console.print(self._render_home(overview))
-            choice = Prompt.ask("Select action", choices=["1", "2", "3", "4", "5", "6", "7", "8"], default="1")
+            choice = Prompt.ask("Select action", choices=["1", "2", "3", "4", "5", "6", "7", "8", "9"], default="1")
 
             try:
                 if choice == "1":
@@ -492,10 +549,12 @@ class AgentTUI:
                 elif choice == "5":
                     await self.action_browse_memory()
                 elif choice == "6":
-                    await self.action_reset_chat()
+                    await self.action_save_event_stream()
                 elif choice == "7":
-                    await self.action_clear_memory()
+                    await self.action_reset_chat()
                 elif choice == "8":
+                    await self.action_clear_memory()
+                elif choice == "9":
                     self.console.clear()
                     self.console.print(Panel("Goodbye.", border_style="cyan"))
                     return
@@ -504,10 +563,11 @@ class AgentTUI:
                 self._pause()
 
 
-class PlainAgentCLI:
+class PlainAgentCLI(_EventStreamExportMixin):
     def __init__(self) -> None:
         self.store = resolve_memory_store()
         self.history: List[Dict[str, Any]] = []
+        self._initialize_event_stream_export()
 
     def _ask(self, label: str, default: str = "") -> str:
         suffix = f" [{default}]" if default else ""
@@ -595,9 +655,15 @@ class PlainAgentCLI:
         question = self._ask("Question")
         if not question:
             return
+        events: List[Dict[str, Any]] = []
         async for event in stream_agent_response(transcript=question, history=self.history):
+            events.append(event)
             detail = _truncate(AgentTUI._event_detail(self, event), 180)  # type: ignore[misc]
             print(f"[{event.get('type')}] {detail}")
+        self._record_event_stream(request=question, events=events, title="VAM Ask Agent Event Stream")
+        output_path = self._auto_save_last_event_stream()
+        if output_path is not None:
+            print(f"Event stream saved to {output_path.resolve()}")
         self._pause()
 
     async def _summarize(self) -> None:
@@ -617,9 +683,16 @@ class PlainAgentCLI:
             summary_structure=summary_structure or None,
             prompt=prompt_text,
         )
+        events: List[Dict[str, Any]] = []
         async for event in stream_summarize_tool_request(args=args, history=self.history):
+            events.append(event)
             detail = _truncate(AgentTUI._event_detail(self, event), 180)  # type: ignore[misc]
             print(f"[{event.get('type')}] {detail}")
+        request = f"Summarize {args.min_time} -> {args.max_time if args.max_time is not None else 'end'}"
+        self._record_event_stream(request=request, events=events, title="VAM Summarize Event Stream")
+        output_path = self._auto_save_last_event_stream()
+        if output_path is not None:
+            print(f"Event stream saved to {output_path.resolve()}")
         self._pause()
 
     async def _browse_memory(self) -> None:
@@ -645,6 +718,13 @@ class PlainAgentCLI:
             print(f"  {_truncate(doc.text, 180)}")
         self._pause()
 
+    async def _save_event_stream(self) -> None:
+        print("\n== Save Event Stream ==")
+        destination = self._ask("Output .md path or directory", str(get_settings().event_stream_markdown_dir))
+        output_path = self._save_last_event_stream(destination)
+        print(f"Saved: {output_path.resolve()}")
+        self._pause()
+
     async def _reset_chat(self) -> None:
         self.history.clear()
         print("Chat history reset.")
@@ -667,9 +747,10 @@ class PlainAgentCLI:
             print("3. Ask Agent")
             print("4. Summarize Range")
             print("5. Browse Memory")
-            print("6. Reset Chat")
-            print("7. Clear Memory")
-            print("8. Quit")
+            print("6. Save Last Event Stream (.md)")
+            print("7. Reset Chat")
+            print("8. Clear Memory")
+            print("9. Quit")
             choice = self._ask("Select action", "1")
             if choice == "1":
                 await self._show_overview()
@@ -682,10 +763,12 @@ class PlainAgentCLI:
             elif choice == "5":
                 await self._browse_memory()
             elif choice == "6":
-                await self._reset_chat()
+                await self._save_event_stream()
             elif choice == "7":
-                await self._clear_memory()
+                await self._reset_chat()
             elif choice == "8":
+                await self._clear_memory()
+            elif choice == "9":
                 print("Goodbye.")
                 return
             else:

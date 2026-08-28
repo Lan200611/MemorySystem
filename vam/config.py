@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     
     frame_store_path: str = "data/frame_store.sqlite3"
 
+    # Agent event stream Markdown export
+    event_stream_markdown_enabled: bool = False
+    event_stream_markdown_dir: str = "data/event_streams"
+
     # Overrides
     openrouter_model_id: str = ""
     openrouter_model_id_main: str = ""
@@ -63,6 +67,15 @@ class Settings(BaseSettings):
     # LLM Multi-modal limits
     llm_max_image_size_mb: float = 5.0
     llm_max_image_pixels: int = 1280 * 1280
+
+    # Structured Planner / Inspector output budgets
+    llm_planner_max_tokens: int = 1400
+    llm_planner_retry_max_tokens: int = 2800
+    llm_inspector_max_tokens: int = 768
+    llm_inspector_retry_max_tokens: int = 1536
+    llm_inspector_timeout_s: float = 90.0
+    # Optional provider-specific value such as "low". Empty means omitted.
+    llm_reasoning_effort: str = ""
 
 _settings: Optional[Settings] = None
 

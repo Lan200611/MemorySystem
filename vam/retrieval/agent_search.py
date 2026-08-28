@@ -19,6 +19,7 @@ from vam.protocol import PlannerActionAdapter, PlannerQuerySpec
 from vam.llm.openrouter import OpenRouterClient
 from vam import prompts
 from vam.retrieval.frame_store import store as default_store, FrameStore
+from vam.retrieval.react_planner import search_generator as react_search_generator
 
 logger = logging.getLogger(__name__)
 
@@ -222,14 +223,17 @@ def _best_hit(context: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 
 def _has_evidence(context: List[Dict[str, Any]], *, min_score: float = 0.12) -> bool:
-    best = _best_hit(context)
-    if not best:
-        return False
-    try:
-        score = float(best.get("score", 0.0) or 0.0)
-    except Exception:
-        score = 0.0
-    return score >= float(min_score)
+    """Legacy helper: only structured visual support counts as evidence.
+
+    ``min_score`` remains in the signature for callers from older versions, but
+    retrieval similarity no longer determines the final factual state.
+    """
+    del min_score
+    for hit in _collect_hits(context):
+        observation = hit.get("visual_observation") or hit.get("observation")
+        if isinstance(observation, dict) and str(observation.get("verdict") or "") == "support":
+            return True
+    return False
 
 
 async def _resolve_visual_reference(
@@ -767,21 +771,21 @@ async def hybrid_event_frame_search(
             merged.append(item)
             seen_keys.add(key)
 
-    combined = pooled_doc_hits + scored
+    # Compatibility API only: keep each source's own ranking and concatenate
+    # source groups without comparing their score scales. ``threshold`` is
+    # intentionally ignored because this function returns candidates, not a
+    # final factual decision.
+    del threshold
+    if use_frame:
+        _append_results(scored[:base_k])
+    if use_event:
+        _append_results(long_doc_hits[:base_k])
+    if use_summary:
+        _append_results(summary_doc_hits[:base_k])
+    return merged
 
-    combined.sort(key=lambda x: float(x.get("score", 0.0)), reverse=True)
-    _append_results(combined)
 
-    eff_threshold = threshold * 0.8
-
-    strong = [r for r in merged if float(r.get("score", 0.0)) >= eff_threshold]
-    if strong:
-        return strong[:top_k]
-
-    return merged[:top_k]
-
-
-async def search_generator(
+async def _legacy_search_generator(
     semantic: str,
     store_instance: Optional[FrameStore] = None,
     chat_history: Optional[List[Dict[str, Any]]] = None,
@@ -1891,16 +1895,48 @@ async def search_generator(
     yield {"type": "final", "result": res}
 
 
+async def search_generator(
+    semantic: str,
+    store_instance: Optional[FrameStore] = None,
+    chat_history: Optional[List[Dict[str, Any]]] = None,
+    *,
+    planner_instance: Optional[Any] = None,
+    max_turns: Optional[int] = None,
+    action_budgets: Optional[Dict[str, int]] = None,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Public retrieval entry point backed by the structured ReAct planner."""
+    async for event in react_search_generator(
+        semantic,
+        store_instance,
+        chat_history,
+        planner_instance=planner_instance,
+        max_turns=max_turns,
+        action_budgets=action_budgets,
+    ):
+        yield event
+
+
 async def search(
     semantic: str,
     store_instance: Optional[FrameStore] = None,
     chat_history: Optional[List[Dict[str, Any]]] = None,
+    *,
+    planner_instance: Optional[Any] = None,
+    max_turns: Optional[int] = None,
+    action_budgets: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """
     Wrapper for backward compatibility.
     """
     final_res = {}
-    async for event in search_generator(semantic, store_instance, chat_history):
+    async for event in search_generator(
+        semantic,
+        store_instance,
+        chat_history,
+        planner_instance=planner_instance,
+        max_turns=max_turns,
+        action_budgets=action_budgets,
+    ):
         if event["type"] == "final":
             final_res = event["result"]
     return final_res

@@ -70,15 +70,17 @@ async def stream_retrieve_tool_request(
     answer = ""
     if isinstance(final_result, dict):
         answer = str(final_result.get("answer") or "").strip()
-        if not answer and final_result.get("found") and isinstance(final_result.get("best"), dict):
-            best = final_result["best"]
-            t_sec = float(best.get("t") or 0.0)
-            detail = str(best.get("inspection") or best.get("caption") or "").strip()
-            answer = f"Found relevant evidence at {t_sec:.1f}s: {detail}" if detail else f"Found relevant evidence at {t_sec:.1f}s."
     if not answer:
-        answer = "No relevant evidence found."
+        answer = "Insufficient evidence to answer the question from the inspected video intervals."
 
-    result = final_result or {"found": False, "answer": answer, "turns": []}
+    result = final_result or {
+        "found": False,
+        "insufficient_evidence": True,
+        "answer": answer,
+        "evidence_candidate_ids": [],
+        "evidence_intervals": [],
+        "turns": [],
+    }
     yield {
         "type": "final",
         "text": answer,

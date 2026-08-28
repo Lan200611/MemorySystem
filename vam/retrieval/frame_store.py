@@ -35,7 +35,7 @@ except Exception:
 import anyio
 import numpy as np
 
-from vam.llm.openrouter import OpenRouterClient, build_mm_user_content
+from vam.llm.openrouter import OpenRouterClient, build_mm_user_content, chat_response_metadata
 from vam import prompts
 from vam.vision.backends import VisionBackend, get_backend
 from vam.config import get_settings
@@ -43,6 +43,129 @@ from vam.config import get_settings
 
 logger = logging.getLogger(__name__)
 _DB_SCHEMA_VERSION = 1
+
+
+def parse_visual_inspection_response(raw: Any) -> Dict[str, Any]:
+    """Parse a visual observation without inventing a verdict for bad model output."""
+    raw_text = str(raw or "").strip()
+    if not raw_text:
+        return {
+            "status": "error",
+            "error": "empty_response",
+            "detail": "The visual inspector returned no content.",
+            "raw_model_text": raw_text,
+        }
+    candidate_text = raw_text
+    if candidate_text.startswith("```json"):
+        candidate_text = candidate_text[7:]
+    elif candidate_text.startswith("```"):
+        candidate_text = candidate_text[3:]
+    if candidate_text.endswith("```"):
+        candidate_text = candidate_text[:-3]
+    candidate_text = candidate_text.strip()
+    try:
+        payload = json.loads(candidate_text)
+    except Exception as exc:
+        return {
+            "status": "error",
+            "error": "malformed_json",
+            "detail": f"{type(exc).__name__}: {exc}",
+            "raw_model_text": raw_text,
+        }
+    if not isinstance(payload, dict):
+        return {
+            "status": "error",
+            "error": "invalid_payload",
+            "detail": "The visual inspector response must be a JSON object.",
+            "raw_model_text": raw_text,
+        }
+    verdict = str(payload.get("verdict") or "").strip().lower()
+    if verdict not in {"support", "contradict", "uncertain"}:
+        return {
+            "status": "error",
+            "error": "invalid_verdict",
+            "detail": "verdict must be support, contradict, or uncertain.",
+            "raw_model_text": raw_text,
+        }
+    description = " ".join(str(payload.get("description") or "").split()).strip()
+    if not description:
+        return {
+            "status": "error",
+            "error": "missing_description",
+            "detail": "description must state what was visible.",
+            "raw_model_text": raw_text,
+        }
+    confidence: Optional[float] = None
+    if payload.get("confidence") is not None:
+        try:
+            confidence = float(payload["confidence"])
+        except Exception:
+            return {
+                "status": "error",
+                "error": "invalid_confidence",
+                "detail": "confidence must be a number between 0 and 1.",
+                "raw_model_text": raw_text,
+            }
+        if not 0.0 <= confidence <= 1.0:
+            return {
+                "status": "error",
+                "error": "invalid_confidence",
+                "detail": "confidence must be a number between 0 and 1.",
+                "raw_model_text": raw_text,
+            }
+    return {
+        "status": "success",
+        "verdict": verdict,
+        "description": description,
+        "confidence": confidence,
+        "raw_model_text": raw_text,
+    }
+
+
+def _visual_response_was_truncated(
+    parsed: Dict[str, Any],
+    metadata: Dict[str, Any],
+) -> bool:
+    """Conservatively identify incomplete JSON; ordinary malformed output is not retried."""
+    finish_reason = str(metadata.get("finish_reason") or "").strip().lower()
+    if finish_reason in {"length", "max_tokens", "max_output_tokens"}:
+        return True
+    if parsed.get("error") != "malformed_json":
+        return False
+
+    raw_text = str(parsed.get("raw_model_text") or "").strip()
+    if raw_text.startswith("```json"):
+        raw_text = raw_text[7:]
+    elif raw_text.startswith("```"):
+        raw_text = raw_text[3:]
+    if raw_text.endswith("```"):
+        raw_text = raw_text[:-3]
+    raw_text = raw_text.strip()
+    if not raw_text or raw_text[0] not in "[{":
+        return False
+
+    stack: List[str] = []
+    in_string = False
+    escaped = False
+    pairs = {"}": "{", "]": "["}
+    for character in raw_text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            stack.append(character)
+        elif character in "]}":
+            if not stack or stack[-1] != pairs[character]:
+                return False
+            stack.pop()
+    return in_string or bool(stack)
 
 
 @contextlib.contextmanager
@@ -2630,6 +2753,120 @@ class FrameStore:
                     os.unlink(clip_path)
             except Exception:
                 pass
+
+    async def inspect_frames_structured(self, frames: List[FrameRecord], query: str) -> Dict[str, Any]:
+        """Acquire one structured observation; errors remain errors rather than negative evidence."""
+        if not frames:
+            return {
+                "status": "error",
+                "error": "no_frames",
+                "detail": "No frames were supplied for visual inspection.",
+                "raw_model_text": "",
+            }
+        system_prompt = (
+            "You are the Multimodal Inspector for a Visual Agentic Memory system. "
+            "Judge only the supplied frames under the user's question and current sampling. "
+            "The verdict describes this sample, not the whole video. "
+            "Return ONLY JSON with this exact schema: "
+            '{"verdict":"support|contradict|uncertain","description":"what is visibly present",'
+            '"confidence":0.0}. '
+            "Use support only when the frames visibly support the claim, contradict when they visibly show an "
+            "incompatible alternative, and uncertain for insufficient, obscured, or ambiguous visual evidence."
+        )
+        user_prompt = (
+            f"Question: {query}\n"
+            f"Inspect these {len(frames)} sampled frames and describe the visible evidence."
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": build_mm_user_content(user_prompt, [frame.image_data_uri for frame in frames]),
+            },
+        ]
+        cfg = get_settings()
+        initial_max_tokens = max(64, int(cfg.llm_inspector_max_tokens))
+        retry_max_tokens = max(initial_max_tokens, int(cfg.llm_inspector_retry_max_tokens))
+        reasoning_effort = str(cfg.llm_reasoning_effort or "").strip()
+        extra_params = {"reasoning_effort": reasoning_effort} if reasoning_effort else None
+        attempts: List[Dict[str, Any]] = []
+        try:
+            text, raw = await self._vlm_client.chat(
+                messages,
+                temperature=0.0,
+                max_tokens=initial_max_tokens,
+                extra_params=extra_params,
+            )
+        except asyncio.TimeoutError:
+            return {
+                "status": "error",
+                "error": "timeout",
+                "detail": "The visual inspector timed out.",
+                "raw_model_text": "",
+                "response_metadata": {"attempts": attempts},
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "error": "api_error",
+                "detail": f"{type(exc).__name__}: {exc}",
+                "raw_model_text": "",
+                "response_metadata": {"attempts": attempts},
+            }
+        first_metadata = chat_response_metadata(
+            raw,
+            requested_max_tokens=initial_max_tokens,
+            text=text,
+        )
+        attempts.append(first_metadata)
+        parsed = parse_visual_inspection_response(text)
+        if parsed.get("status") == "success" or not _visual_response_was_truncated(parsed, first_metadata):
+            parsed["response_metadata"] = {"attempts": attempts, "selected_attempt": 1}
+            return parsed
+
+        retry_messages = [
+            *messages,
+            {"role": "assistant", "content": text or ""},
+            {
+                "role": "user",
+                "content": (
+                    "The previous JSON was truncated. Replace it with the shortest complete valid JSON object "
+                    "matching the required schema. Return JSON only, without markdown fences."
+                ),
+            },
+        ]
+        try:
+            retry_text, retry_raw = await self._vlm_client.chat(
+                retry_messages,
+                temperature=0.0,
+                max_tokens=retry_max_tokens,
+                extra_params=extra_params,
+            )
+        except asyncio.TimeoutError:
+            return {
+                "status": "error",
+                "error": "timeout",
+                "detail": "The visual inspector retry timed out.",
+                "raw_model_text": text or "",
+                "response_metadata": {"attempts": attempts, "selected_attempt": 1},
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "error": "api_error",
+                "detail": f"Inspector retry failed: {type(exc).__name__}: {exc}",
+                "raw_model_text": text or "",
+                "response_metadata": {"attempts": attempts, "selected_attempt": 1},
+            }
+        retry_metadata = chat_response_metadata(
+            retry_raw,
+            requested_max_tokens=retry_max_tokens,
+            text=retry_text,
+        )
+        attempts.append(retry_metadata)
+        retry_parsed = parse_visual_inspection_response(retry_text)
+        retry_parsed["response_metadata"] = {"attempts": attempts, "selected_attempt": 2}
+        return retry_parsed
 
     async def inspect_frames(self, frames: List[FrameRecord], query: str) -> str:
         """

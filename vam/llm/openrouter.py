@@ -158,6 +158,40 @@ def get_global_usage_snapshot() -> Dict[str, Any]:
     return global_usage.to_dict()
 
 
+def chat_response_metadata(
+    raw: Optional[Dict[str, Any]],
+    *,
+    requested_max_tokens: Optional[int] = None,
+    text: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Extract non-sensitive completion diagnostics from a chat response."""
+    payload = raw if isinstance(raw, dict) else {}
+    choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
+    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    completion_details = (
+        usage.get("completion_tokens_details")
+        if isinstance(usage.get("completion_tokens_details"), dict)
+        else {}
+    )
+    reasoning_tokens = (
+        usage.get("reasoning_tokens")
+        or usage.get("reasoningTokens")
+        or completion_details.get("reasoning_tokens")
+        or 0
+    )
+    return {
+        "model": str(payload.get("model") or "") or None,
+        "finish_reason": choice.get("finish_reason"),
+        "requested_max_tokens": requested_max_tokens,
+        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+        "reasoning_tokens": int(reasoning_tokens),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+        "returned_text_chars": len(text or ""),
+    }
+
+
 class OpenRouterClient:
     def __init__(self, *, model_id: Optional[str] = None) -> None:
         cfg = get_settings()

@@ -2,11 +2,17 @@ from transformers import AutoModel
 from PIL import Image
 import base64
 import io
+import os
+import torch
+
+
+device_name = os.getenv("JINA_CLIP_DEVICE", "cuda:0" if torch.cuda.is_available() else "cpu")
+device = torch.device(device_name)
 
 model = AutoModel.from_pretrained(
     "jinaai/jina-clip-v2",
     trust_remote_code=True
-)
+).to(device).eval()
 
 
 def embed_texts(texts):

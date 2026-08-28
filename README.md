@@ -27,6 +27,7 @@ VAM is designed for settings where relevant evidence is sparse, temporally dista
 
 - `vam/video.py`: video indexing pipeline used by both the TUI and the server.
 - `vam/retrieval/`: memory store, indexing, search, and persistence.
+- `vam/retrieval/react_planner.py`: structured ReAct loop, evidence state, and retrieval/inspection actions.
 - `vam/agent.py`: planning and response orchestration.
 - `vam/vision/`: embedding client integration.
 - `vam/tui.py`: packaged terminal interface.
@@ -88,10 +89,16 @@ Set at least:
 Common optional variables:
 
 - `LLM_MODEL` default: `google/gemini-3-flash-preview`
+- `LLM_PLANNER_MAX_TOKENS` / `LLM_PLANNER_RETRY_MAX_TOKENS` defaults: `1400` / `2800`
+- `LLM_INSPECTOR_MAX_TOKENS` / `LLM_INSPECTOR_RETRY_MAX_TOKENS` defaults: `768` / `1536`
+- `LLM_INSPECTOR_TIMEOUT_S` default: `90`
+- `LLM_REASONING_EFFORT` default: empty; set only when the provider supports it
 - `EMBEDDING_MODEL` default: `google/gemini-embedding-2-preview`
 - `EMBEDDING_BACKEND` default: `openrouter`
 - `VIDEO_FPS` default: `0.5`
 - `FRAME_STORE_PATH` default: `data/frame_store.sqlite3`
+- `EVENT_STREAM_MARKDOWN_ENABLED` default: `false`; automatically save completed TUI event streams as Markdown
+- `EVENT_STREAM_MARKDOWN_DIR` default: `data/event_streams`
 
 ### Local Python Embeddings
 
@@ -154,6 +161,13 @@ The TUI supports:
 - asking retrieval questions over stored memory
 - generating summaries over selected time ranges
 - browsing indexed memory and recent event documents
+- saving the latest agent event stream as a readable `.md` file (with optional automatic export)
+
+After an Ask Agent or Summarize Range run, choose **Save Last Event Stream** in
+the main menu. Enter either a `.md` file path or a directory; when a directory
+is given, VAM creates a timestamped filename. Large inline image `data:` URIs
+are represented by compact placeholders, and embedding vectors are omitted so
+the Markdown log remains usable.
 
 ### Optional API Server
 
@@ -183,6 +197,12 @@ After indexing a video, example questions include:
 - "Find the scene where I was sitting on the sofa but not watching TV."
 - "How many times did I pick up a cup?"
 - "Summarize the first 30 minutes, focusing on kitchen activity."
+
+Retrieval questions run through a budgeted ReAct loop. Frame embeddings, event
+documents, and summary documents produce source-local candidates; they do not
+directly set a final `found` value. Visual claims are finalized only from cited
+candidates with structured visual observations, and insufficient evidence is
+reported explicitly when the planner exhausts its search or inspection budget.
 
 ## Notes
 
