@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     video_diff_threshold: float = 20.0
     video_ssim_threshold: float = 0.92
     video_hist_threshold: float = 0.0
-    video_similarity_threshold: float = 0.5   # For Embedding deduplication
+    video_similarity_threshold: float = 0.88  # For Embedding deduplication
     video_event_threshold: float = 0.80       # Trigger VLM event analysis if similarity < this
     video_event_max_duration_s: float = 300.0
 
