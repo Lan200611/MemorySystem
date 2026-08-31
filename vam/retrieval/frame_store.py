@@ -1371,6 +1371,16 @@ class FrameStore:
                         embed_error_callback(int(i), int(len(chunk_items)), exc)
                     except Exception:
                         pass
+                if str(os.getenv("EMBEDDING_FAIL_FAST", "0")).strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }:
+                    raise RuntimeError(
+                        f"embedding batch failed at start={i} items={len(chunk_items)}: "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
                 continue
             processed_images += len(chunk_items)
             if progress_callback is not None:

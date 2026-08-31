@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     # Core
     openrouter_api_key: str = ""
     llm_model: str = "google/gemini-3-flash-preview"
-    embedding_model: str = "google/gemini-embedding-2-preview"
+    embedding_model: str = "google/gemini-embedding-2"
     
     frame_store_path: str = "data/frame_store.sqlite3"
 
@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     openrouter_model_id_main: str = ""
     openrouter_model_id_light: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # Optional dedicated endpoint for embeddings. This lets chat requests use a
+    # local/OpenAI-compatible proxy while embeddings go directly to OpenRouter.
+    openrouter_embedding_base_url: str = ""
     openrouter_embedding_model: str = ""
     openrouter_embedding_dimensions: int = 0
 

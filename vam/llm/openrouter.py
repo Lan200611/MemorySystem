@@ -332,7 +332,7 @@ class OpenRouterEmbeddingsClient:
             model_id
             or cfg.openrouter_embedding_model
             or cfg.embedding_model
-            or "google/gemini-embedding-2-preview"
+            or "google/gemini-embedding-2"
         )
 
     def _headers(self) -> Dict[str, str]:
@@ -360,16 +360,28 @@ class OpenRouterEmbeddingsClient:
 
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         cfg = get_settings()
-        base_url = (cfg.openrouter_base_url or "https://openrouter.ai/api/v1").rstrip("/")
+        base_url = (
+            cfg.openrouter_embedding_base_url
+            or cfg.openrouter_base_url
+            or "https://openrouter.ai/api/v1"
+        ).rstrip("/")
         url = f"{base_url}/embeddings"
         last_err: Optional[Exception] = None
-        for i in range(4):
+        try:
+            max_retries = max(0, int(os.getenv("EMBEDDING_CLIENT_MAX_RETRIES", "3")))
+        except ValueError:
+            max_retries = 3
+        try:
+            timeout_s = max(1.0, float(os.getenv("EMBEDDING_CLIENT_TIMEOUT_S", "60")))
+        except ValueError:
+            timeout_s = 60.0
+        for i in range(max_retries + 1):
             try:
                 response = httpx.post(
                     url,
                     headers=self._headers(),
                     json=payload,
-                    timeout=httpx.Timeout(60.0, connect=10.0),
+                    timeout=httpx.Timeout(timeout_s, connect=min(60.0, timeout_s)),
                 )
                 response.raise_for_status()
                 raw = response.json()
@@ -378,11 +390,20 @@ class OpenRouterEmbeddingsClient:
                 return raw
             except httpx.HTTPStatusError as exc:
                 last_err = exc
-                if exc.response.status_code not in {429, 500, 502, 503, 504} or i >= 3:
+                if exc.response.status_code not in {
+                    408,
+                    429,
+                    500,
+                    502,
+                    503,
+                    504,
+                    524,
+                    529,
+                } or i >= max_retries:
                     raise
             except httpx.HTTPError as exc:
                 last_err = exc
-                if i >= 3:
+                if i >= max_retries:
                     raise
             time.sleep(1.0 * (i + 1))
         raise last_err if last_err is not None else RuntimeError("OpenRouter embedding request failed")

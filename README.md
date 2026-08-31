@@ -93,7 +93,7 @@ Common optional variables:
 - `LLM_INSPECTOR_MAX_TOKENS` / `LLM_INSPECTOR_RETRY_MAX_TOKENS` defaults: `768` / `1536`
 - `LLM_INSPECTOR_TIMEOUT_S` default: `90`
 - `LLM_REASONING_EFFORT` default: empty; set only when the provider supports it
-- `EMBEDDING_MODEL` default: `google/gemini-embedding-2-preview`
+- `EMBEDDING_MODEL` default: `google/gemini-embedding-2`
 - `EMBEDDING_BACKEND` default: `openrouter`
 - `VIDEO_FPS` default: `0.5`
 - `FRAME_STORE_PATH` default: `data/frame_store.sqlite3`
@@ -143,7 +143,74 @@ OPENROUTER_API_KEY=your_openaihub_key
 OPENAIHUB_BASE_URL=https://api.openai-hub.net/v1
 ```
 
-The proxy accepts `/v1/chat/completions` and `/v1/embeddings`, normalizes the payload, and forwards requests to `OPENAIHUB_BASE_URL`. Use `LLM_PROXY_HOST` and `LLM_PROXY_PORT` to change the listening address; the default is `127.0.0.1:8010`.
+The proxy accepts `/v1/chat/completions` and `/v1/embeddings`, normalizes the
+payload, and forwards requests to `OPENAIHUB_BASE_URL`. Use `LLM_PROXY_HOST`
+and `LLM_PROXY_PORT` to change the listening address; the default is
+`127.0.0.1:8010`.
+
+#### OpenRouter Embeddings
+
+Chat and embedding requests can use different upstreams. This is useful when
+chat completions should continue through the local/OpenAI-compatible proxy but
+Gemini Embedding 2 should be billed and routed by OpenRouter:
+
+```env
+# VAM chat requests continue through the local proxy.
+OPENROUTER_BASE_URL=http://127.0.0.1:8010/v1
+
+# VAM embedding requests go directly to OpenRouter.
+OPENROUTER_API_KEY=sk-or-v1-your-key
+OPENROUTER_EMBEDDING_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_EMBEDDING_MODEL=google/gemini-embedding-2
+OPENROUTER_EMBEDDING_DIMENSIONS=3072
+EMBEDDING_BACKEND=openrouter
+
+# If embeddings are sent through vam-llm-proxy instead, use this provider.
+EMBEDDING_PROXY_PROVIDER=openrouter
+```
+
+`OPENROUTER_EMBEDDING_BASE_URL` is deliberately separate from
+`OPENROUTER_BASE_URL`, so pointing chat at the local proxy cannot create an
+embedding forwarding loop. Keep `OPENAIHUB_API_KEY` set separately if the proxy
+still uses OpenAIHub for chat completions. Restart the proxy and evaluation
+workers after changing `.env`.
+
+#### Native Google Gemini Embedding 2
+
+The same local proxy can keep chat completions on the existing
+OpenAI-compatible upstream while sending only `/v1/embeddings` directly to the
+native Google Gemini API. Configure `.env` as follows:
+
+```env
+OPENROUTER_BASE_URL=http://127.0.0.1:8010/v1
+OPENROUTER_API_KEY=your_existing_chat_upstream_key
+OPENAIHUB_BASE_URL=https://api.openai-hub.net/v1
+OPENAIHUB_API_KEY=your_existing_chat_upstream_key
+
+EMBEDDING_BACKEND=openrouter
+EMBEDDING_MODEL=google/gemini-embedding-2
+OPENROUTER_EMBEDDING_DIMENSIONS=3072
+EMBEDDING_PROXY_PROVIDER=google
+GEMINI_API_KEY=your_google_gemini_api_key
+GEMINI_EMBEDDING_MODEL=gemini-embedding-2
+
+# Do not reuse a Jina or older Gemini embedding database.
+FRAME_STORE_PATH=data/frame_store_gemini_embedding_2_3072.sqlite3
+```
+
+Start or restart the proxy after changing `.env`:
+
+```bash
+source .env
+vam-llm-proxy
+```
+
+The proxy translates OpenAI/OpenRouter text and inline-image embedding payloads
+to Google `batchEmbedContents`, then translates the result back to the OpenAI
+embedding response shape expected by VAM. Gemini Embedding 2 supports PNG and
+JPEG data URIs in this integration. Its native model name is
+`gemini-embedding-2`; the proxy also maps the older OpenRouter name
+`google/gemini-embedding-2-preview` to that stable model.
 
 ## Usage
 
