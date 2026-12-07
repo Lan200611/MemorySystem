@@ -1371,7 +1371,11 @@ class FrameStore:
                         embed_error_callback(int(i), int(len(chunk_items)), exc)
                     except Exception:
                         pass
-                if str(os.getenv("EMBEDDING_FAIL_FAST", "0")).strip().lower() in {
+                is_billing_error = any(
+                    marker in str(exc).lower()
+                    for marker in ("402 payment required", "status/402", "insufficient credits", "openrouter_credits")
+                )
+                if is_billing_error or str(os.getenv("EMBEDDING_FAIL_FAST", "0")).strip().lower() in {
                     "1",
                     "true",
                     "yes",

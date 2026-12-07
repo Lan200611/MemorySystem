@@ -520,6 +520,13 @@ async def index_video_async(
                                 "error_type": type(exc).__name__,
                                 "error": msg,
                             })
+                            if any(
+                                marker in msg.lower()
+                                for marker in ("402 payment required", "status/402", "insufficient credits", "openrouter_credits")
+                            ):
+                                raise RuntimeError(
+                                    f"event_finalize billing error segment={idx}/{len(segments)}: {msg}"
+                                ) from exc
                         job_manager.progress(job_id, phase="event_finalize", current=idx, total=max(1, len(segments)))
                     report["event_finalize_failures"] = {
                         "count": int(len(event_finalize_failures)),

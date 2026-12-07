@@ -25,6 +25,63 @@ from typing import Any, Iterable
 
 FORWARD_TASKS = {"REC", "SSR", "CRR"}
 OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_FATAL_BILLING_MARKERS = (
+    "402 payment required",
+    "status/402",
+    "error 402",
+    "insufficient credits",
+    "openrouter_credits",
+)
+
+
+class FatalAPIError(RuntimeError):
+    """Raised on non-recoverable billing/credit exhaustion so workers abort cleanly."""
+
+
+def is_fatal_billing_error(text: Any) -> bool:
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _FATAL_BILLING_MARKERS)
+
+
+def validate_index_result(index_result: dict[str, Any]) -> None:
+    report = index_result.get("filter_report") if isinstance(index_result.get("filter_report"), dict) else {}
+    for failure_key in ("embed_failures", "event_finalize_failures"):
+        section = report.get(failure_key) if isinstance(report.get(failure_key), dict) else {}
+        for detail in section.get("details") or []:
+            if not isinstance(detail, dict):
+                continue
+            error_text = str(detail.get("error") or "")
+            if is_fatal_billing_error(error_text):
+                raise FatalAPIError(f"{failure_key}: {error_text}")
+
+    indexed_count = int(index_result.get("count") or 0)
+    kept_pre_embed = int(report.get("kept_pre_embed") or 0)
+    embed_fail_count = int(
+        (report.get("embed_failures") or {}).get("count") or 0
+        if isinstance(report.get("embed_failures"), dict)
+        else 0
+    )
+    if indexed_count == 0 and (kept_pre_embed > 0 or embed_fail_count > 0):
+        raise RuntimeError(
+            f"empty index: indexed_frame_count=0 (kept_pre_embed={kept_pre_embed}, embed_failures={embed_fail_count})"
+        )
+
+
+def validate_query_result(final_result: dict[str, Any]) -> None:
+    if not isinstance(final_result, dict):
+        return
+    termination_reason = str(final_result.get("termination_reason") or "").strip()
+    reason = str(final_result.get("reason") or "").strip()
+    if is_fatal_billing_error(reason):
+        raise FatalAPIError(f"query billing error ({termination_reason}): {reason}")
+    for entry in final_result.get("action_history") or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_error = str(entry.get("error") or "")
+        if is_fatal_billing_error(entry_error):
+            raise FatalAPIError(f"query action billing error ({entry.get('action')}): {entry_error}")
+    if termination_reason == "planner_unavailable":
+        raise RuntimeError(f"planner_unavailable: {reason or 'planner request failed'}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -425,6 +482,7 @@ async def run_sample(item: dict[str, Any], args: argparse.Namespace) -> dict[str
             verbose=args.verbose,
         )
         index_time = time.monotonic() - index_started
+        validate_index_result(index_result)
 
         max_indexed_t = max(
             (float(frame.get("t") or 0.0) for frame in index_result.get("added", [])),
@@ -439,7 +497,10 @@ async def run_sample(item: dict[str, Any], args: argparse.Namespace) -> dict[str
         query_started = time.monotonic()
         raw_response, final_result = await ask_vam(prompt, store_path, args.query_timeout)
         query_time = time.monotonic() - query_started
+        validate_query_result(final_result)
         prediction, parse_status = parse_prediction(raw_response, len(record["options"]))
+        filter_report = index_result.get("filter_report") if isinstance(index_result.get("filter_report"), dict) else {}
+        event_finalize_failures = filter_report.get("event_finalize_failures") if isinstance(filter_report.get("event_finalize_failures"), dict) else {}
 
         record.update(
             {
@@ -457,10 +518,16 @@ async def run_sample(item: dict[str, Any], args: argparse.Namespace) -> dict[str
                 "max_indexed_t": max_indexed_t,
                 "vam_found": final_result.get("found"),
                 "vam_insufficient_evidence": final_result.get("insufficient_evidence"),
+                "vam_termination_reason": final_result.get("termination_reason"),
+                "event_finalize_failures_count": int(event_finalize_failures.get("count") or 0),
                 "error": None,
             }
         )
+    except FatalAPIError:
+        raise
     except Exception as exc:
+        if is_fatal_billing_error(exc):
+            raise FatalAPIError(f"{type(exc).__name__}: {exc}") from exc
         record.update(
             {
                 "prediction": None,
@@ -518,7 +585,17 @@ async def async_main(args: argparse.Namespace) -> int:
             f"realtime={float(item['realtime']):.3f}s video={item['video']}",
             flush=True,
         )
-        record = await run_sample(item, args)
+        try:
+            record = await run_sample(item, args)
+        except FatalAPIError as exc:
+            print(
+                f"FATAL BILLING/CREDIT ERROR on {sample_key(item)}: {exc}\n"
+                "Aborting worker cleanly without writing an incomplete record; "
+                "top up credits and re-run with --resume.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 42
         append_jsonl(args.output, record)
         print(
             f"  status={record['status']} prediction={record.get('prediction')} "
